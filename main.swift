@@ -20,8 +20,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var phase = Phase.idle
     var paused = false
     // Разрешённая вкладка Chrome — та, что была активной при старте фокуса
-    var allowedTabId: Int?
-    var knownTabIds: [Int] = []
+    var allowedTabId: String?
     var allowedHost = ""
     var lastGoodURL = ""
     // Звук окончания (sound.m4a внутри приложения); держим ссылку, чтобы он доиграл до конца
@@ -188,51 +187,37 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
-    // Запоминает активную вкладку и все уже открытые вкладки. Не вышло (нет окон, нет разрешения) — Chrome блокируется целиком
+    // Запоминает активную вкладку. Не вышло (нет окон, нет разрешения) — Chrome просто скрывается целиком
     func pickAllowedTab() {
         allowedTabId = nil
         guard chromeRunning(), let out = runScript("""
             with timeout of 3 seconds
             tell application "Google Chrome"
                 set t to active tab of front window
-                set out to (id of t as text) & linefeed & (URL of t)
-                repeat with w in windows
-                    repeat with x in tabs of w
-                        set out to out & linefeed & (id of x as text)
-                    end repeat
-                end repeat
-                return out
+                return (id of t as text) & linefeed & (URL of t)
             end tell
             end timeout
             """) else { return }
         let lines = out.components(separatedBy: "\n")
-        guard lines.count >= 3, let id = Int(lines[0]) else { return }
+        guard lines.count == 2, !lines[0].isEmpty else { return }
         lastGoodURL = lines[1]
         allowedHost = (URL(string: lines[1])?.host ?? "").replacingOccurrences(of: "www.", with: "")
-        knownTabIds = lines.dropFirst(2).compactMap { Int($0) }
-        allowedTabId = id
+        allowedTabId = lines[0]
     }
 
-    // Закрывает новые вкладки/окна, возвращает на разрешённую вкладку и не даёт уйти с её сайта
+    // Возвращает на разрешённую вкладку и не даёт уйти с её сайта.
+    // Никогда ничего не закрывает: другие вкладки и окна остаются, просто переключиться на них нельзя
     func guardChromeTab() {
         guard let tabId = allowedTabId else { return }
         guard chromeRunning() else { allowedTabId = nil; return }
-        let known = knownTabIds.map(String.init).joined(separator: ", ")
+        // ID сравниваем как текст: в новых версиях Chrome это строки, в старых — числа
         guard let url = runScript("""
             with timeout of 2 seconds
             tell application "Google Chrome"
-                set known to {\(known)}
-                try
-                    repeat with w in windows
-                        repeat with i from (count of tabs of w) to 1 by -1
-                            if known does not contain (id of tab i of w) then close tab i of w
-                        end repeat
-                    end repeat
-                end try
                 repeat with w in windows
                     repeat with i from 1 to count of tabs of w
                         set t to tab i of w
-                        if id of t is \(tabId) then
+                        if (id of t as text) is \(quoted(tabId)) then
                             if active tab index of w is not i then set active tab index of w to i
                             if index of w is not 1 then set index of w to 1
                             set u to URL of t
@@ -246,7 +231,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             end timeout
             """) else { return }  // Chrome занят — попробуем в следующий раз
         if url.isEmpty {
-            allowedTabId = nil  // вкладку закрыли — дальше Chrome блокируется целиком
+            allowedTabId = nil  // вкладку закрыли — дальше Chrome просто скрывается целиком
         } else if url.contains(allowedHost) {
             lastGoodURL = url
         }

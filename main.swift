@@ -6,6 +6,8 @@ let blockedApps: Set<String> = [
     "com.apple.Safari",
 ]
 
+let chromeID = "com.google.Chrome"
+
 let focusMinutes = 45
 let breakMinutes = 5
 
@@ -17,6 +19,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var remaining = 0
     var phase = Phase.idle
     var paused = false
+    // Разрешённая вкладка Chrome — та, что была активной при старте фокуса
+    var allowedTabId: Int?
+    var knownTabIds: [Int] = []
+    var allowedHost = ""
+    var lastGoodURL = ""
     // Звук окончания (sound.m4a внутри приложения); держим ссылку, чтобы он доиграл до конца
     let endSound = Bundle.main.url(forResource: "sound", withExtension: "m4a")
         .flatMap { NSSound(contentsOf: $0, byReference: true) } ?? NSSound(named: "Glass")
@@ -69,7 +76,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        if newPhase == .focus { guardBlockedApps() }
+        if newPhase == .focus {
+            pickAllowedTab()
+            guardBlockedApps()
+        } else {
+            allowedTabId = nil
+        }
         updateUI()
     }
 
@@ -118,6 +130,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         timer = nil
         phase = .idle
         paused = false
+        allowedTabId = nil
         updateUI()
     }
 
@@ -132,6 +145,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // Проверка 4 раза в секунду: браузер не должен быть ни видимым, ни активным
     func guardBlockedApps() {
         guard phase == .focus else { return }
+        guardChromeTab()
         hideBlockedApps()
         if let front = NSWorkspace.shared.frontmostApplication, isBlocked(front) {
             switchToSafeApp()
@@ -153,7 +167,89 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func isBlocked(_ app: NSRunningApplication) -> Bool {
-        blockedApps.contains(app.bundleIdentifier ?? "")
+        // Если вкладка выбрана, Chrome не скрываем — его держит в рамках guardChromeTab
+        if app.bundleIdentifier == chromeID && allowedTabId != nil { return false }
+        return blockedApps.contains(app.bundleIdentifier ?? "")
+    }
+
+    // MARK: - Одна разрешённая вкладка Chrome
+
+    func runScript(_ source: String) -> String? {
+        var error: NSDictionary?
+        let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
+        return error == nil ? result?.stringValue : nil
+    }
+
+    func chromeRunning() -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: chromeID).isEmpty
+    }
+
+    func quoted(_ s: String) -> String {
+        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    // Запоминает активную вкладку и все уже открытые вкладки. Не вышло (нет окон, нет разрешения) — Chrome блокируется целиком
+    func pickAllowedTab() {
+        allowedTabId = nil
+        guard chromeRunning(), let out = runScript("""
+            with timeout of 3 seconds
+            tell application "Google Chrome"
+                set t to active tab of front window
+                set out to (id of t as text) & linefeed & (URL of t)
+                repeat with w in windows
+                    repeat with x in tabs of w
+                        set out to out & linefeed & (id of x as text)
+                    end repeat
+                end repeat
+                return out
+            end tell
+            end timeout
+            """) else { return }
+        let lines = out.components(separatedBy: "\n")
+        guard lines.count >= 3, let id = Int(lines[0]) else { return }
+        lastGoodURL = lines[1]
+        allowedHost = (URL(string: lines[1])?.host ?? "").replacingOccurrences(of: "www.", with: "")
+        knownTabIds = lines.dropFirst(2).compactMap { Int($0) }
+        allowedTabId = id
+    }
+
+    // Закрывает новые вкладки/окна, возвращает на разрешённую вкладку и не даёт уйти с её сайта
+    func guardChromeTab() {
+        guard let tabId = allowedTabId else { return }
+        guard chromeRunning() else { allowedTabId = nil; return }
+        let known = knownTabIds.map(String.init).joined(separator: ", ")
+        guard let url = runScript("""
+            with timeout of 2 seconds
+            tell application "Google Chrome"
+                set known to {\(known)}
+                try
+                    repeat with w in windows
+                        repeat with i from (count of tabs of w) to 1 by -1
+                            if known does not contain (id of tab i of w) then close tab i of w
+                        end repeat
+                    end repeat
+                end try
+                repeat with w in windows
+                    repeat with i from 1 to count of tabs of w
+                        set t to tab i of w
+                        if id of t is \(tabId) then
+                            if active tab index of w is not i then set active tab index of w to i
+                            if index of w is not 1 then set index of w to 1
+                            set u to URL of t
+                            if u does not contain \(quoted(allowedHost)) then set URL of t to \(quoted(lastGoodURL))
+                            return u
+                        end if
+                    end repeat
+                end repeat
+                return ""
+            end tell
+            end timeout
+            """) else { return }  // Chrome занят — попробуем в следующий раз
+        if url.isEmpty {
+            allowedTabId = nil  // вкладку закрыли — дальше Chrome блокируется целиком
+        } else if url.contains(allowedHost) {
+            lastGoodURL = url
+        }
     }
 }
 

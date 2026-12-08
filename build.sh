@@ -20,6 +20,7 @@ cat > $APP/Contents/Info.plist <<EOF
     <key>CFBundleName</key><string>PomodoroFocus</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSUIElement</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>Чтобы во время фокуса оставлять открытой только выбранную вкладку Chrome.</string>
 </dict>
 </plist>
 EOF

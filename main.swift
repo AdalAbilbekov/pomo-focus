@@ -47,6 +47,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let guardTimer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.guardBlockedApps() }
         RunLoop.main.add(guardTimer, forMode: .common)
         updateUI()
+        publishStats()
     }
 
     func buildMenu() -> NSMenu {
@@ -194,6 +195,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 // В статистику попадают только сессии, доведённые до конца
                 saveSession(Session(end: Date(), minutes: sessionMinutes))
                 heatmap?.reload()
+                publishStats()
                 startPhase(.rest, minutes: breakMinutes)
                 showAlert("Помодоро завершён!", "Отдых \(breakMinutes) минут. Браузеры доступны.")
             } else {

@@ -131,7 +131,9 @@ class HeatmapView: NSView {
             streak += 1
             d = cal.date(byAdding: .day, value: -1, to: d)!
         }
+        let totalMinutes = perDay.values.reduce(0) { $0 + $1.minutes }
         let stats: [(String, String)] = [
+            (formatDuration(totalMinutes), "всего за всё время"),
             ("\(todayCount)", "сегодня"),
             ("\(yearCount)", "\(plural(yearCount, "сессия", "сессии", "сессий")) за год · \(formatDuration(yearMinutes))"),
             ("\(streak)", "\(plural(streak, "день", "дня", "дней")) подряд"),
@@ -140,7 +142,10 @@ class HeatmapView: NSView {
         for (value, label) in stats {
             text(value, at: NSPoint(x: x, y: 16), size: 22, color: .labelColor, bold: true)
             text(label, at: NSPoint(x: x, y: 44))
-            x += 230
+            // Ширина колонки по самой длинной строке + отступ
+            let width = max(value.size(withAttributes: [.font: NSFont.boldSystemFont(ofSize: 22)]).width,
+                            label.size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width)
+            x += width + 48
         }
 
         // Месяцы над столбцами

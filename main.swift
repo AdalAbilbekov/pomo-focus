@@ -8,8 +8,17 @@ let blockedApps: Set<String> = [
 
 let chromeID = "com.google.Chrome"
 
-let focusMinutes = 45
-let breakMinutes = 5
+// Время работы и отдыха выбирается в меню и запоминается между запусками
+var focusMinutes: Int {
+    get { UserDefaults.standard.object(forKey: "focusMinutes") as? Int ?? 45 }
+    set { UserDefaults.standard.set(newValue, forKey: "focusMinutes") }
+}
+var breakMinutes: Int {
+    get { UserDefaults.standard.object(forKey: "breakMinutes") as? Int ?? 5 }
+    set { UserDefaults.standard.set(newValue, forKey: "breakMinutes") }
+}
+let focusPresets = [15, 25, 30, 45, 50, 60, 90]
+let breakPresets = [5, 10, 15, 20, 30]
 
 enum Phase { case idle, focus, rest }
 
@@ -44,6 +53,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             start.target = self
             menu.addItem(start)
             menu.addItem(.separator())
+            menu.addItem(durationMenu("Работа", current: focusMinutes, presets: focusPresets, action: #selector(setFocusMinutes(_:))))
+            menu.addItem(durationMenu("Отдых", current: breakMinutes, presets: breakPresets, action: #selector(setBreakMinutes(_:))))
+            menu.addItem(.separator())
             menu.addItem(NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         } else {
             let pauseItem = NSMenuItem(title: paused ? "Продолжить" : "Пауза", action: #selector(togglePause), keyEquivalent: "")
@@ -54,6 +66,58 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(stopItem)
         }
         return menu
+    }
+
+    // Подменю «Работа: 45 мин ▸» с готовыми вариантами и пунктом «Своё…» (tag 0)
+    func durationMenu(_ name: String, current: Int, presets: [Int], action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: "\(name): \(current) мин", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for minutes in presets {
+            let option = NSMenuItem(title: "\(minutes) мин", action: action, keyEquivalent: "")
+            option.tag = minutes
+            option.target = self
+            option.state = minutes == current ? .on : .off
+            sub.addItem(option)
+        }
+        sub.addItem(.separator())
+        let custom = NSMenuItem(title: "Своё…", action: action, keyEquivalent: "")
+        custom.target = self
+        custom.state = presets.contains(current) ? .off : .on
+        sub.addItem(custom)
+        item.submenu = sub
+        return item
+    }
+
+    @objc func setFocusMinutes(_ sender: NSMenuItem) {
+        if let minutes = sender.tag > 0 ? sender.tag : askMinutes("Сколько минут работать?", current: focusMinutes) {
+            focusMinutes = minutes
+        }
+        updateUI()
+    }
+
+    @objc func setBreakMinutes(_ sender: NSMenuItem) {
+        if let minutes = sender.tag > 0 ? sender.tag : askMinutes("Сколько минут отдыхать?", current: breakMinutes) {
+            breakMinutes = minutes
+        }
+        updateUI()
+    }
+
+    // Окно с полем ввода; nil — если отменили или ввели не число от 1 до 240
+    func askMinutes(_ question: String, current: Int) -> Int? {
+        let alert = NSAlert()
+        alert.messageText = question
+        alert.informativeText = "Число минут от 1 до 240"
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Отмена")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        field.stringValue = String(current)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn,
+              let minutes = Int(field.stringValue.trimmingCharacters(in: .whitespaces)),
+              (1...240).contains(minutes) else { return nil }
+        return minutes
     }
 
     func updateUI() {

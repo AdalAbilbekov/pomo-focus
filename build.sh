@@ -8,7 +8,7 @@ rm -rf $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp sound.m4a $APP/Contents/Resources/
 
-swiftc -O -swift-version 5 -target arm64-apple-macos13 main.swift -o $APP/Contents/MacOS/PomodoroFocus
+swiftc -O -swift-version 5 -target arm64-apple-macos13 main.swift Heatmap.swift -o $APP/Contents/MacOS/PomodoroFocus
 
 cat > $APP/Contents/Info.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

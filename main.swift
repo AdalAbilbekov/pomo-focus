@@ -28,6 +28,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var remaining = 0
     var phase = Phase.idle
     var paused = false
+    var sessionMinutes = 0
+    var statsWindow: NSWindow?
+    var heatmap: HeatmapView?
     // Разрешённая вкладка Chrome — та, что была активной при старте фокуса
     var allowedTabId: String?
     var allowedHost = ""
@@ -55,8 +58,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(.separator())
             menu.addItem(durationMenu("Работа", current: focusMinutes, presets: focusPresets, action: #selector(setFocusMinutes(_:))))
             menu.addItem(durationMenu("Отдых", current: breakMinutes, presets: breakPresets, action: #selector(setBreakMinutes(_:))))
-            menu.addItem(.separator())
-            menu.addItem(NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         } else {
             let pauseItem = NSMenuItem(title: paused ? "Продолжить" : "Пауза", action: #selector(togglePause), keyEquivalent: "")
             pauseItem.target = self
@@ -64,6 +65,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let stopItem = NSMenuItem(title: "Остановить", action: #selector(stop), keyEquivalent: "")
             stopItem.target = self
             menu.addItem(stopItem)
+        }
+        menu.addItem(.separator())
+        let statsItem = NSMenuItem(title: "Статистика", action: #selector(showStats), keyEquivalent: "")
+        statsItem.target = self
+        menu.addItem(statsItem)
+        if phase == .idle {
+            menu.addItem(NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         }
         return menu
     }
@@ -140,6 +148,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(t, forMode: .common)
         timer = t
         if newPhase == .focus {
+            sessionMinutes = minutes
             pickAllowedTab()
             guardBlockedApps()
         } else {
@@ -150,6 +159,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func startFocus() {
         startPhase(.focus, minutes: focusMinutes)
+    }
+
+    @objc func showStats() {
+        if statsWindow == nil {
+            let view = HeatmapView(frame: NSRect(origin: .zero, size: HeatmapView.size))
+            let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Статистика помодоро"
+            window.contentView = view
+            window.isReleasedWhenClosed = false
+            window.acceptsMouseMovedEvents = true
+            window.center()
+            statsWindow = window
+            heatmap = view
+        }
+        heatmap?.reload()
+        NSApp.activate(ignoringOtherApps: true)
+        statsWindow?.makeKeyAndOrderFront(nil)
     }
 
     // На паузе время стоит, но блокировка браузеров во время фокуса остаётся
@@ -165,6 +191,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             endSound?.stop()
             endSound?.play()
             if phase == .focus {
+                // В статистику попадают только сессии, доведённые до конца
+                saveSession(Session(end: Date(), minutes: sessionMinutes))
+                heatmap?.reload()
                 startPhase(.rest, minutes: breakMinutes)
                 showAlert("Помодоро завершён!", "Отдых \(breakMinutes) минут. Браузеры доступны.")
             } else {

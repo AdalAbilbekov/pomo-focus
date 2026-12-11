@@ -325,6 +325,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     var lastScriptError = 0
+    @discardableResult
     func runScript(_ source: String) -> String? {
         var error: NSDictionary?
         let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
@@ -372,10 +373,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             focusLog("у Chrome нет открытого окна — разрешённой вкладки нет, блокируется целиком")
             return
         }
+        // Пустая или служебная вкладка (about:blank, новая вкладка) — в ней можно открыть что угодно, поэтому не разрешаем
+        guard let host = siteHost(lines[1]) else {
+            focusLog("активная вкладка без сайта (\(lines[1])) — Chrome блокируется целиком")
+            return
+        }
         lastGoodURL = lines[1]
-        allowedHost = (URL(string: lines[1])?.host ?? "").replacingOccurrences(of: "www.", with: "")
+        allowedHost = host
         allowedTabId = lines[0]
         focusLog("разрешённая вкладка \(lines[0]): \(lines[1])")
+    }
+
+    // Домен без www для http/https-адресов; nil — у адреса нет сайта
+    func siteHost(_ url: String) -> String? {
+        guard let u = URL(string: url), u.scheme == "http" || u.scheme == "https",
+              let host = u.host?.lowercased(), !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    // Тот же сайт или его поддомен (m.youtube.com для youtube.com)
+    func isAllowedSite(_ url: String) -> Bool {
+        guard let host = siteHost(url) else { return false }
+        return host == allowedHost || host.hasSuffix("." + allowedHost)
     }
 
     // Возвращает на разрешённую вкладку и не даёт уйти с её сайта.
@@ -393,9 +412,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         if (id of t as text) is \(quoted(tabId)) then
                             if active tab index of w is not i then set active tab index of w to i
                             if index of w is not 1 then set index of w to 1
-                            set u to URL of t
-                            if u does not contain \(quoted(allowedHost)) then set URL of t to \(quoted(lastGoodURL))
-                            return u
+                            return URL of t
                         end if
                     end repeat
                 end repeat
@@ -405,8 +422,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             """) else { return }  // Chrome занят — попробуем в следующий раз
         if url.isEmpty {
             allowedTabId = nil  // вкладку закрыли — дальше Chrome просто скрывается целиком
-        } else if url.contains(allowedHost) {
+            focusLog("разрешённую вкладку закрыли — Chrome блокируется целиком")
+        } else if isAllowedSite(url) {
             lastGoodURL = url
+        } else {
+            focusLog("ушли на \(url) — возвращаю на \(lastGoodURL)")
+            runScript("""
+                with timeout of 2 seconds
+                tell application "Google Chrome"
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            if (id of t as text) is \(quoted(tabId)) then set URL of t to \(quoted(lastGoodURL))
+                        end repeat
+                    end repeat
+                end tell
+                end timeout
+                """)
         }
     }
 }

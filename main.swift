@@ -22,7 +22,7 @@ let breakPresets = [5, 10, 15, 20, 30]
 
 enum Phase { case idle, focus, rest }
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var statusItem: NSStatusItem!
     var timer: Timer?
     var remaining = 0
@@ -68,6 +68,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(stopItem)
         }
         menu.addItem(.separator())
+        let calcItem = NSMenuItem(title: "Когда закончу?", action: nil, keyEquivalent: "")
+        let calcMenu = NSMenu()
+        calcMenu.delegate = self  // время пересчитывается при каждом открытии
+        calcMenu.autoenablesItems = false
+        calcItem.submenu = calcMenu
+        menu.addItem(calcItem)
         let statsItem = NSMenuItem(title: "Статистика", action: #selector(showStats), keyEquivalent: "")
         statsItem.target = self
         menu.addItem(statsItem)
@@ -75,6 +81,35 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         }
         return menu
+    }
+
+    // MARK: - Калькулятор: во сколько закончатся N сессий
+
+    // Секунды до конца N сессий. Идущая сессия фокуса считается первой; отдыха после последней нет
+    func secondsUntilDone(sessions n: Int) -> Int {
+        let focus = focusMinutes * 60, rest = breakMinutes * 60
+        switch phase {
+        case .idle: return n * focus + (n - 1) * rest
+        case .focus: return remaining + (n - 1) * (rest + focus)
+        case .rest: return remaining + n * focus + (n - 1) * rest
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let timeFormat = DateFormatter()
+        timeFormat.dateFormat = "HH:mm"
+        for n in 1...10 {
+            let seconds = secondsUntilDone(sessions: n)
+            let end = Date().addingTimeInterval(TimeInterval(seconds))
+            let day = Calendar.current.isDateInToday(end) ? "" : Calendar.current.isDateInTomorrow(end) ? "завтра " : "послезавтра "
+            let title = "\(n) \(plural(n, "сессия", "сессии", "сессий")) → \(day)\(timeFormat.string(from: end))  (\(formatDuration(seconds / 60)))"
+            menu.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+        }
+        menu.addItem(.separator())
+        let note = NSMenuItem(title: "Работа \(focusMinutes) мин, отдых \(breakMinutes) мин", action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        menu.addItem(note)
     }
 
     // Подменю «Работа: 45 мин ▸» с готовыми вариантами и пунктом «Своё…» (tag 0)
@@ -148,6 +183,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+        focusLog("старт: \(newPhase == .focus ? "фокус" : "отдых") \(minutes) мин")
         if newPhase == .focus {
             sessionMinutes = minutes
             pickAllowedTab()
@@ -242,7 +278,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guardChromeTab()
         hideBlockedApps()
         if let front = NSWorkspace.shared.frontmostApplication, isBlocked(front) {
+            focusLog("впереди \(front.bundleIdentifier ?? "?") — скрываю и переключаю в Claude")
             switchToSafeApp()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.focusLog("через 0.5 с впереди: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")")
+            }
         }
     }
 
@@ -268,9 +308,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Одна разрешённая вкладка Chrome
 
+    // Журнал блокировки: ~/Library/Application Support/PomodoroFocus/focus.log
+    var lastLogged = ""
+    func focusLog(_ message: String) {
+        guard message != lastLogged else { return }  // не повторяем одно и то же 4 раза в секунду
+        lastLogged = message
+        let url = historyURL.deletingLastPathComponent().appendingPathComponent("focus.log")
+        let line = Data("\(Date()) \(message)\n".utf8)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(line)
+            try? handle.close()
+        } else {
+            try? line.write(to: url)
+        }
+    }
+
+    var lastScriptError = 0
     func runScript(_ source: String) -> String? {
         var error: NSDictionary?
         let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
+        lastScriptError = error?[NSAppleScript.errorNumber] as? Int ?? 0
+        if let error {
+            focusLog("AppleScript ошибка \(lastScriptError): \(error[NSAppleScript.errorMessage] ?? "")")
+        }
         return error == nil ? result?.stringValue : nil
     }
 
@@ -285,19 +346,36 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // Запоминает активную вкладку. Не вышло (нет окон, нет разрешения) — Chrome просто скрывается целиком
     func pickAllowedTab() {
         allowedTabId = nil
+        // Chrome скрыт — значит, вкладку вы не выбирали: блокируем его целиком
+        if let chrome = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID).first, chrome.isHidden {
+            focusLog("Chrome скрыт — разрешённой вкладки нет, блокируется целиком")
+            return
+        }
         guard chromeRunning(), let out = runScript("""
             with timeout of 3 seconds
             tell application "Google Chrome"
+                if (count of windows) is 0 or minimized of front window then return ""
                 set t to active tab of front window
                 return (id of t as text) & linefeed & (URL of t)
             end tell
             end timeout
-            """) else { return }
+            """) else {
+            focusLog(chromeRunning() ? "вкладку выбрать не удалось — Chrome скрывается целиком" : "Chrome не запущен")
+            if lastScriptError == -1743 {
+                showAlert("Нет доступа к Chrome",
+                          "Помодоро не может следить за вкладкой. Откройте Системные настройки → Конфиденциальность и безопасность → Автоматизация → PomodoroFocus и включите Google Chrome. Пока Chrome будет скрываться целиком.")
+            }
+            return
+        }
         let lines = out.components(separatedBy: "\n")
-        guard lines.count == 2, !lines[0].isEmpty else { return }
+        guard lines.count == 2, !lines[0].isEmpty else {
+            focusLog("у Chrome нет открытого окна — разрешённой вкладки нет, блокируется целиком")
+            return
+        }
         lastGoodURL = lines[1]
         allowedHost = (URL(string: lines[1])?.host ?? "").replacingOccurrences(of: "www.", with: "")
         allowedTabId = lines[0]
+        focusLog("разрешённая вкладка \(lines[0]): \(lines[1])")
     }
 
     // Возвращает на разрешённую вкладку и не даёт уйти с её сайта.

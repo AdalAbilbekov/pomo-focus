@@ -132,8 +132,11 @@ class HeatmapView: NSView {
             d = cal.date(byAdding: .day, value: -1, to: d)!
         }
         let totalMinutes = perDay.values.reduce(0) { $0 + $1.minutes }
+        // Среднее за все дни с первой сессии до сегодня, включая дни без помодоро
+        let daysSinceFirst = perDay.keys.min().map { cal.dateComponents([.day], from: $0, to: today).day! + 1 } ?? 1
         let stats: [(String, String)] = [
             (formatDuration(totalMinutes), "всего за всё время"),
+            (formatDuration(totalMinutes / daysSinceFirst), "в среднем в день"),
             ("\(todayCount)", "сегодня"),
             ("\(yearCount)", "\(plural(yearCount, "сессия", "сессии", "сессий")) за год · \(formatDuration(yearMinutes))"),
             ("\(streak)", "\(plural(streak, "день", "дня", "дней")) подряд"),

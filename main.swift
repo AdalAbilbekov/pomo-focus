@@ -40,6 +40,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .flatMap { NSSound(contentsOf: $0, byReference: true) } ?? NSSound(named: "Glass")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        endSound?.volume = 0.05  // 5% громкости — в полную силу слишком громко
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(appActivated(_:)),
